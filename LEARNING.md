@@ -1767,3 +1767,32 @@ The two bookmark columns (delivered_up_to, read_up_to) exist but nothing writes 
 - How replies work: a reply is a normal message in our chat, sent through the same outbox, with a small copy of the status. If the status has already gone, it's sent as a plain message, never refused.
 - What I'd check first if it broke: GET `/api/status` for the person who should see it. An empty list means there's no direct chat between them, or `expires_at` has passed. If the list is right but the ring doesn't update, the `status` live event isn't arriving.
 - What still confuses me: the server can read status text. That's fine for now, since end-to-end encryption covers only 1:1 messages, but statuses would need their own plan to be private.
+
+### Task 40: Voice and video calls
+**What was built**
+- `backend/app/calls/service.py`: the calls' rules, kept in Redis. Who's in a call (`call:busy:<user>`), each call's details (`call:<id>`), and one sorted set of deadlines: 30 s to answer, then 90 s after the last "still here". Small Lua scripts make "check, then change" one step, so two calls can't both get through.
+- `backend/app/calls/routes.py`: the call events from the live line (start, accept, decline, signals, "still here", hang up), the route for 1-hour relay logins, and the sweeper that ends calls whose deadline passed.
+- `backend/app/live/routes.py` and `main.py`: the live line passes `call.*` events on, and each backend copy runs the sweeper every 2 s.
+- `backend/app/messages/models.py`, `chats/service.py`, `notify/worker.py` and migration `e5a1c7f3b9d2`: a new message kind, `call`. A missed call counts as unread and sends "Missed call from Ana". An answered or declined one doesn't.
+- `backend/tests/test_calls.py`: 15 tests: strangers, groups, busy, the 30 s timeout with its note and push, the first tab winning, one note per call, signals, the limit and the relay logins.
+- `frontend/src/features/calls/`: `useCalls.ts` (the call itself: the mic and camera, WebRTC, ringing, ICE restarts and "still here"), `CallScreen.tsx` (the incoming card and the full-screen call) and `CallNote.tsx` (the notes in the chat, with "Call back").
+- `frontend/src/features/chat/Conversation.tsx`: the voice and video buttons in a direct chat's header.
+- `deploy/server/turnserver.conf`, `docker-compose.prod.yml`, `deploy/aws/deploy-from-ecr.sh` and `deploy/aws/terraform/server.tf`: the relay (coturn) on the server, locked down, and the ports it needs.
+
+**New ideas**
+- Signaling vs media: the server only carries small messages (offer, answer, network addresses). The sound and picture go straight between the two browsers, so the server never touches them.
+- STUN and TURN: STUN tells a browser its public address. TURN relays the media when two networks can't reach each other, like a phone on mobile data. Either way WebRTC encrypts the media (DTLS-SRTP), so the relay can't hear it.
+- Short-lived relay logins: the username is "when it runs out:who", and the password is an HMAC of it with a secret only the backend and coturn know. Nothing is stored, and coturn checks the time itself.
+- One deadline set for every timer: instead of a timer in one server's memory, each call has a deadline in Redis. Every backend copy sweeps the due ones, and taking a call out of the set is the "claim", so only one copy ends it and writes one note.
+- The first tab wins: every tab rings, and Redis accepts only the first "accept". Everyone hears which tab it was, so the others stop.
+- ICE restart: when the network changes, the browsers look for a new path and keep the same call.
+
+**In my words** (draft by Claude Code; Adithya to review)
+- How a call starts: Ana's app gets her mic first, then sends `call.start` on the live line. The server checks they share a direct chat and that neither is busy, marks both busy in Redis, and rings every tab Ben has open.
+- How it connects: when Ben accepts, Ana's browser makes an offer, and the two browsers swap it, the answer and their network addresses through the server. Then the media flows directly, or through the coturn relay if a network blocks that.
+- Why the relay is locked down: a relay forwards traffic for strangers, so it refuses to forward anywhere private, like the server's own network or the AWS metadata address. Logins last an hour, and there are quotas.
+- How a missed call works: the call's deadline is 30 s. The sweeper on each backend copy finds it and ends it as missed. Ben gets a "Missed voice call" note that counts as unread, plus a push with no text.
+- Why only one note: every way a call ends (hang up, decline, timeout) first removes it from the deadline set, and only one of them can. The note also uses the call id as its message id, so the database would refuse a second one anyway.
+- What happens if the live line drops mid-call: nothing for the call itself, because the media doesn't use the line. The app says "still here" every 20 s, and the server ends a call only after 90 s of quiet. Back online, the app checks the call is still on.
+- What I'd check first if it broke: whether `call.ring` reaches the other tab (the live line), then the browser's connection state. If it connects on Wi-Fi but not on mobile data, the relay is the problem: the ports, `TURN_EXTERNAL_IP`, or an expired login.
+- What still confuses me: the signaling goes through our server, so a dishonest server could swap the keys in the offer. Nothing checks them yet. That's listed as a known limit in D42.

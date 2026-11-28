@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app import busy
 from app.auth.deps import get_current_user
 from app.auth.models import User
+from app.calls import routes as calls
 from app.chats.schemas import BookmarkIn
 from app.chats.service import member_ids, partner_ids, save_bookmark
 from app.config import settings
@@ -194,6 +195,9 @@ async def _handle(line: _Line, text: str) -> None:
             await _on_bookmark(line, event)
         elif event.type == "typing":
             await _on_typing(line, event)
+        elif event.type.startswith("call."):
+            # Ring, accept, decline, signals, "still here" and hang up (D42)
+            await calls.on_live_event(line.user_id, line.websocket, event.type, event.data)
         elif event.type == "ping":
             # The app's heartbeat: "are you still there?" (D21). Only this tab gets
             # the answer, and no database is touched, so it costs almost nothing.

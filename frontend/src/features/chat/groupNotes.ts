@@ -1,5 +1,6 @@
 import { ApiError, isBusy, isUnreachable } from "@/lib/api"
-import type { ChatSummary, FileData, GroupMember, Person, SystemData } from "./types"
+import { callNoteText } from "@/features/calls/callText"
+import type { CallData, ChatSummary, FileData, GroupMember, Person, SystemData } from "./types"
 
 // The server keeps a group note's facts (who did what to whom), and the app
 // writes the words (D37), so "you" can be you on every screen.
@@ -56,6 +57,10 @@ export function previewText(chat: ChatSummary, myId: string) {
   if (last.deleted) return "This message was deleted"
   if (last.kind === "system" && last.data) return noteText(last.data as SystemData, myId)
   if (last.kind === "file" && last.data) return fileLine(chat, last.data as FileData, last.sender_name)
+  if (last.kind === "call" && last.data) {
+    const data = last.data as CallData
+    return `${data.video ? "📹" : "📞"} ${callNoteText(data, last.sender_id === myId)}`
+  }
   if (chat.kind !== "group") return last.preview
   const sender = last.sender_id === myId ? "You" : last.sender_name
   return `${sender}: ${last.preview}`

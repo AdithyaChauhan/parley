@@ -11,6 +11,8 @@ from sqlalchemy.exc import OperationalError
 
 from app import busy, metrics
 from app.auth.routes import router as auth_router
+from app.calls import routes as calls
+from app.calls.routes import router as calls_router
 from app.chats.routes import router as chats_router
 from app.config import settings
 from app.db import CAPACITY, SessionLocal
@@ -37,10 +39,13 @@ async def lifespan(app: FastAPI):
     # whole life, handing what it hears to this copy's own lines.
     await bus.start()
     listener = asyncio.create_task(bus.listen())
+    # Ends calls whose timer ran out: unanswered after 30 s, or gone quiet (D42).
+    sweeper = asyncio.create_task(calls.sweep_forever())
     yield
-    listener.cancel()
-    with suppress(asyncio.CancelledError):
-        await listener
+    for task in (listener, sweeper):
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
     await bus.stop()
     await presence.stop()
 
@@ -99,5 +104,6 @@ api.include_router(files_router, dependencies=[busy.REQUEST_SLOT])
 api.include_router(live_router)
 api.include_router(push_router, dependencies=[busy.REQUEST_SLOT])
 api.include_router(status_router, dependencies=[busy.REQUEST_SLOT])
+api.include_router(calls_router, dependencies=[busy.REQUEST_SLOT])
 # Last, after every route above is added to the /api router.
 app.include_router(api)

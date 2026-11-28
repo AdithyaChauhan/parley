@@ -24,6 +24,34 @@ resource "aws_security_group" "web" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
+  # The call relay (coturn, D42), for calls that can't connect directly. It only
+  # relays for people with a short-lived login from the backend.
+  # (The description above stays as it is: changing it would replace the
+  # whole security group.)
+  ingress {
+    description = "Call relay: STUN and TURN over UDP"
+    from_port   = 3478
+    to_port     = 3478
+    protocol    = "udp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    description = "Call relay: TURN over TCP, for networks that block UDP"
+    from_port   = 3478
+    to_port     = 3478
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    description = "Call relay: relayed sound and video"
+    from_port   = 49160
+    to_port     = 49199
+    protocol    = "udp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
   # Going out is open: apt, Docker images, git clone, Let's Encrypt, the push
   # services, and Session Manager (the server calls AWS, AWS never calls in).
   egress {

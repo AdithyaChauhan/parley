@@ -174,6 +174,18 @@ anything if one is missing from Parameter Store. To use AWS S3 instead, set
 `STORAGE_REGION`, `STORAGE_BUCKET` and the keys, and allow the site in the
 bucket's CORS rules. The app code doesn't change.
 
+**The call relay (D42).** coturn runs in Compose on the same server with host
+networking, a 128 MB memory limit and the lockdown in
+`deploy/server/turnserver.conf` (no relaying to private, loopback or link-local
+addresses, which includes the metadata address 169.254.169.254, and quotas per
+login). The security group opens 3478 (UDP and TCP) and 49160-49199 (UDP). It
+needs `TURN_SECRET` in Parameter Store; the backend signs 1-hour relay logins
+with it. The deploy adds `TURN_EXTERNAL_IP` itself (the Elastic IP and the
+private IP, from the metadata service), and stops before changing anything if
+`TURN_SECRET` is missing. On another server, set both in `.env` and open the
+same ports. A quick read-only check from any machine: a STUN request to port
+3478 (UDP) gets an answer with your own address.
+
 **Change a secret.** In the AWS console: Systems Manager > Parameter Store,
 edit the value, then run the Deploy workflow again (the server rewrites `.env`
 from it on every deploy).

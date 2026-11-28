@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     storage_access_key: str = ""
     storage_secret_key: str = ""
 
+    # The relay's shared secret (coturn's use-auth-secret, D42). The backend signs
+    # short-lived relay logins with it. Empty on the laptop and in kind: no relay
+    # there, and calls connect directly.
+    turn_secret: str = ""
+
     @model_validator(mode="after")
     def _limits_stay_on_in_production(self):
         # COOKIE_SECURE is on only behind HTTPS, so only on a real server.

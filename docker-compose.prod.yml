@@ -88,6 +88,43 @@ services:
     # certificate is picked up with no restart and no dropped live lines.
     command: ["/bin/sh", "-c", "while :; do sleep 6h; nginx -s reload; done & exec nginx -g 'daemon off;'"]
 
+  # The call relay (D42), for calls that can't connect directly. Host networking:
+  # it hands out the server's own ports (3478 and 49160-49199), which the
+  # firewall opens, and Docker's port mapping can't do a range like that well.
+  # Only on a server: on the laptop and in kind, calls connect directly.
+  turn:
+    <<: *prod
+    image: coturn/coturn:4.18.0-alpine
+    profiles: [app]
+    network_mode: host
+    mem_limit: 128m
+    volumes:
+      - ./deploy/server/turnserver.conf:/etc/coturn/parley.conf:ro
+    environment:
+      TURN_SECRET: ${TURN_SECRET:?Set TURN_SECRET in .env}
+      # The server's public IP. A cloud server only sees its private one, so it's
+      # "public/private" there (deploy/aws/deploy-from-ecr.sh writes it), and the
+      # relay listens and relays on that private address only, never on
+      # Docker's networks. A server with its public IP on its own card: just the IP.
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:?Set TURN_EXTERNAL_IP in .env}
+    # The config file plus those values, written to a file only the relay
+    # reads, so the secret never shows in the server's process list.
+    # $$ is a plain $ (Compose would read $TURN_SECRET itself).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        conf=/tmp/turnserver.conf
+        cp /etc/coturn/parley.conf $$conf
+        echo "static-auth-secret=$$TURN_SECRET" >> $$conf
+        echo "external-ip=$$TURN_EXTERNAL_IP" >> $$conf
+        case "$$TURN_EXTERNAL_IP" in
+          */*) echo "listening-ip=$${TURN_EXTERNAL_IP#*/}" >> $$conf
+               echo "relay-ip=$${TURN_EXTERNAL_IP#*/}" >> $$conf ;;
+        esac
+        exec turnserver -c $$conf
+
   # Renews the certificate (D30). Twice a day it asks "is it due?" (within 30
   # days of running out). Usually the answer is no, and nothing happens. The
   # first certificate comes from deploy/server/first-cert.sh.

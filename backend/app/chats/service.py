@@ -292,7 +292,8 @@ def list_my_chats(db: Session, me: User, chat_id: uuid.UUID | None = None) -> li
         .correlate(Chat, ChatMember)
         .scalar_subquery()
     )
-    # Unread counts only real messages: not events, not group notes (D39).
+    # Unread counts only real messages: not events, not group notes (D39), and
+    # of the call notes, only missed calls (D42).
     unread_row = aliased(Message)
     unread_count = (
         select(func.count())
@@ -301,7 +302,10 @@ def list_my_chats(db: Session, me: User, chat_id: uuid.UUID | None = None) -> li
             unread_row.chat_id == Chat.id,
             unread_row.seq > ChatMember.read_up_to,
             unread_row.seq <= my_last_seq,
-            unread_row.kind.in_(REAL_KINDS),
+            or_(
+                unread_row.kind.in_(REAL_KINDS),
+                and_(unread_row.kind == "call", unread_row.data["outcome"].astext == "missed"),
+            ),
         )
         .correlate(Chat, ChatMember)
         .scalar_subquery()

@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type DragEvent } from "react"
-import { ArrowLeft, FolderUp, Search } from "lucide-react"
+import { ArrowLeft, FolderUp, Phone, Search, Video } from "lucide-react"
 import { Avatar } from "@/components/Avatar"
+import { CallNote } from "@/features/calls/CallNote"
 import { api } from "@/lib/api"
 import { prepareFile, type PreparedFile } from "@/lib/files"
 import { keep, type Kept } from "@/lib/localCopy"
@@ -58,6 +59,7 @@ type ConversationProps = {
   onJumped: () => void // handled
   history: HistoryLoad // "Load all my history"
   onOpenHit: (hit: Kept) => void // a search result in this chat was tapped
+  onCall: ((video: boolean) => void) | null // a direct chat: start a voice or video call (D42)
 }
 
 // The middle panel: who you're talking to, the messages, and the message box
@@ -81,6 +83,7 @@ export function Conversation({
   onJumped,
   history,
   onOpenHit,
+  onCall,
 }: ConversationProps) {
   const { messages, gapFreeSeq, theirDelivered, theirRead, hasMore, loading, failed, loadOlder, loadBackTo, applyChange } =
     useMessages(chat.id, myId, unsent, { seq: chat.last_message?.seq ?? 0, checks: listChecks, lineDown })
@@ -363,11 +366,37 @@ export function Conversation({
             </span>
           </span>
         </button>
+        {/* The calls icon is back with calls (D8, D42): direct chats only */}
+        {onCall && (
+          <>
+            <button
+              type="button"
+              onClick={() => onCall(false)}
+              aria-label="Voice call"
+              title="Voice call"
+              className="ml-auto flex size-10 shrink-0 items-center justify-center rounded-lg text-rail-icon hover:text-muted-foreground"
+            >
+              <Phone className="size-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onCall(true)}
+              aria-label="Video call"
+              title="Video call"
+              className="flex size-10 shrink-0 items-center justify-center rounded-lg text-rail-icon hover:text-muted-foreground"
+            >
+              <Video className="size-5" />
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
           aria-label="Search in this chat"
-          className="ml-auto flex size-10 shrink-0 items-center justify-center rounded-lg text-rail-icon hover:text-muted-foreground"
+          className={cn(
+            "flex size-10 shrink-0 items-center justify-center rounded-lg text-rail-icon hover:text-muted-foreground",
+            !onCall && "ml-auto",
+          )}
         >
           <Search className="size-5" />
         </button>
@@ -388,6 +417,13 @@ export function Conversation({
         {messages.map((message) =>
           message.kind === "system" ? (
             <SystemNote key={message.clientMsgId} message={message} myId={myId} />
+          ) : message.kind === "call" ? (
+            <CallNote
+              key={message.clientMsgId}
+              message={message}
+              mine={message.senderId === myId}
+              onCallBack={onCall ?? undefined}
+            />
           ) : (
             <MessageBubble
               key={message.clientMsgId}

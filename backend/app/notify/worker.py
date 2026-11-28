@@ -99,7 +99,7 @@ def handle(job: Job, attempt: int) -> str:
             .where(ChatMember.chat_id == job.chat_id, ChatMember.user_id == job.recipient_id)
         ).one_or_none()
         message = db.execute(
-            select(User.name, Message.deleted_at)
+            select(User.name, Message.deleted_at, Message.kind)
             .join(Message, Message.sender_id == User.id)
             .where(Message.id == job.message_id)
         ).one_or_none()
@@ -119,7 +119,12 @@ def handle(job: Job, attempt: int) -> str:
 
     fake_fail(attempt)
     # A group says where it came from (D37). Never the text (D12).
-    title = f"{sender_name} in {chat.title}" if chat.kind == "group" else f"New message from {sender_name}"
+    if message.kind == "call":
+        title = f"Missed call from {sender_name}"  # only missed calls notify (D42)
+    elif chat.kind == "group":
+        title = f"{sender_name} in {chat.title}"
+    else:
+        title = f"New message from {sender_name}"
     # "sent", "skip: no devices" or "skip: already notified" (D25).
     return notifier.send(job, member.name, title)
 

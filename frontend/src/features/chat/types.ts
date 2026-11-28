@@ -48,6 +48,13 @@ export type StatusReplyData = { status: StatusQuote }
 // An event's data: which message it changed (D39)
 export type EventData = { target_seq: number }
 
+// A call's note: one per call, written by the server at the end (D42)
+export type CallOutcome = "answered" | "missed" | "declined"
+export type CallData = { call_id: string; video: boolean; outcome: CallOutcome; duration: number }
+
+// Why a call ended, as the server says it: how it went, or why it never rang
+export type CallEnd = CallOutcome | "busy" | "not_allowed" | "limit" | "gone" | "unavailable"
+
 // The six reactions (D39). They must match the server's list exactly.
 export const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
 // Emoji → the people who picked it
@@ -62,10 +69,10 @@ export type ChatSummary = {
     seq: number
     preview: string
     created_at: string
-    kind: "text" | "system" | "file"
+    kind: "text" | "system" | "file" | "call"
     sender_id: string
     sender_name: string | null
-    data: SystemData | FileData | null
+    data: SystemData | FileData | CallData | null
     deleted: boolean // deleted for everyone (D39)
   } | null
   last_seq: number // the last number I can see, events included: my copy compares with it (D40)
@@ -96,8 +103,9 @@ export type ServerMessage = {
   created_at: string
   // system = a group note, with data instead of text (D37); file = D38.
   // reaction, edit, delete = a change to another message, not one to show (D39)
-  kind: "text" | "system" | "file" | "reaction" | "edit" | "delete"
-  data: SystemData | FileData | EventData | StatusReplyData | null
+  // call = a call's note (D42)
+  kind: "text" | "system" | "file" | "reaction" | "edit" | "delete" | "call"
+  data: SystemData | FileData | EventData | StatusReplyData | CallData | null
   edited: boolean
   deleted: boolean
   reactions: Reactions
@@ -140,6 +148,22 @@ export type LiveEvent =
   | { type: "pong"; data: Record<string, never> } // the answer to the app's heartbeat ping (D21)
   // Someone's statuses changed: the app loads the list again (D41)
   | { type: "status"; data: { user_id: string; change: "new" | "gone" | "viewed" } }
+  // Calls (D42): every tab of the callee rings; the tab that answered; a signal
+  // from the other browser; and the end
+  | {
+      type: "call.ring"
+      data: { call_id: string; chat_id: string; caller_id: string; caller_name: string; video: boolean }
+    }
+  | { type: "call.accepted"; data: { call_id: string; tab_id: string } }
+  | { type: "call.signal"; data: { call_id: string; signal: CallSignal } }
+  | { type: "call.ended"; data: { call_id: string; outcome: CallEnd } }
+
+// What the two browsers pass each other through the server, which only checks who it's from (D42)
+export type CallSignal =
+  | { kind: "offer" | "answer"; sdp: string }
+  | { kind: "ice"; candidate: RTCIceCandidateInit }
+  | { kind: "camera"; on: boolean } // the other side turned their camera off or on
+  | { kind: "restart" } // the callee's network changed: the caller starts ICE again
 
 // A message on screen. Until the server answers, it has no id or number (seq) yet.
 // clientMsgId stays the same before and after, so it's the key that matches them.
