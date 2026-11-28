@@ -24,7 +24,7 @@ class Message(Base):
         # A retried send is never saved twice (D18).
         UniqueConstraint("sender_id", "client_msg_id", name="messages_sender_client_msg_unique"),
         CheckConstraint(
-            "kind IN ('text', 'system', 'file', 'reaction', 'edit', 'delete')", name="messages_kind_valid"
+            "kind IN ('text', 'system', 'file', 'reaction', 'edit', 'delete', 'call')", name="messages_kind_valid"
         ),
         # The side panel's file list reads only these rows (T36).
         Index("messages_chat_file_seq", "chat_id", "seq", postgresql_where=text("kind = 'file'")),
@@ -47,6 +47,8 @@ class Message(Base):
     # "file": a file or voice note (D38). Empty body, and data has its details.
     # "reaction", "edit", "delete": a change to another message (D39). Empty
     # body, so a deleted message's text can't live on here. data has target_seq.
+    # "call": one per call (D42). Empty body; data has voice or video, missed,
+    # declined or answered, and its length in seconds.
     kind: Mapped[str] = mapped_column(server_default="text")
     data: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(

@@ -42,12 +42,25 @@ if ! grep -q '^JWT_SECRET=' "$NEW_ENV"; then
 fi
 # The store's four secrets (D38). Checked before anything changes, so a missing
 # one stops here with the old version still running.
-for key in STORAGE_RPC_SECRET STORAGE_ADMIN_TOKEN STORAGE_ACCESS_KEY STORAGE_SECRET_KEY; do
+# The call relay's secret too (D42).
+for key in STORAGE_RPC_SECRET STORAGE_ADMIN_TOKEN STORAGE_ACCESS_KEY STORAGE_SECRET_KEY TURN_SECRET; do
   if ! grep -q "^$key=" "$NEW_ENV"; then
     echo "Parameter Store has no $key: keeping the old .env and stopping." >&2
     exit 1
   fi
 done
+# The relay must give out the server's public IP (the Elastic IP), but the
+# server only sees its private one. The metadata service knows both. It needs
+# a token first (IMDSv2, server.tf).
+IMDS=http://169.254.169.254/latest
+IMDS_TOKEN="$(curl -sf -X PUT "$IMDS/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60" || true)"
+PUBLIC_IP="$(curl -sf -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" "$IMDS/meta-data/public-ipv4" || true)"
+PRIVATE_IP="$(curl -sf -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" "$IMDS/meta-data/local-ipv4" || true)"
+if [ -z "$PUBLIC_IP" ] || [ -z "$PRIVATE_IP" ]; then
+  echo "Couldn't read the server's IPs for the call relay: keeping the old .env and stopping." >&2
+  exit 1
+fi
+echo "TURN_EXTERNAL_IP=$PUBLIC_IP/$PRIVATE_IP" >> "$NEW_ENV"
 mv "$NEW_ENV" .env
 echo "$(grep -c . .env) settings written to .env (600)"
 
@@ -71,7 +84,9 @@ SERVICES=(migrate storage_setup backend_a backend_b worker)
 compose pull --quiet "${SERVICES[@]}"
 
 echo "== 3/6 Helpers: restarted only if their settings changed"
-compose up -d --wait db redis rabbitmq storage certbot
+# turn is the call relay (D42). Restarting it ends relayed calls, but only
+# when its image, config file or settings change.
+compose up -d --wait db redis rabbitmq storage certbot turn
 # Bucket, key and size limit. It only changes something on a fresh store (D38).
 compose run --rm --no-deps storage_setup
 

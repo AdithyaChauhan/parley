@@ -28,6 +28,8 @@
   --parley-border: #E0E0E0;
   --parley-tick: #B4B6C8;
   --parley-file-purple: #E6E6FA;
+  /* The call screen (D42): a deep teal-black, so faces and video stand out */
+  --parley-call: #10201F;
   --parley-file-yellow: #FBF0D9;
   --parley-file-teal: #DDF3F4;
   --parley-file-red: #FCE4E4;
@@ -93,6 +95,7 @@
   --color-rail-icon: var(--parley-rail-icon);
   --color-online: var(--parley-online);
   --color-tick: var(--parley-tick);
+  --color-call: var(--parley-call);
   --color-file-purple: var(--parley-file-purple);
   --color-file-yellow: var(--parley-file-yellow);
   --color-file-teal: var(--parley-file-teal);

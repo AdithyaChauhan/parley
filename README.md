@@ -21,6 +21,7 @@ A real-time chat web app, like WhatsApp Web, built to learn and show backend sys
 - Photos, documents and voice notes, up to 10 MB, with progress and cancel. Files go straight between the browser and storage on short-lived signed links, and the server never opens them
 - Reactions, editing your text for 15 minutes, and deleting your messages for everyone for 1 hour. A deleted message's text and file are really erased, and every change is caught up by number like a message
 - Status: a text or a photo that disappears after 24 hours, seen by everyone you have a 1:1 chat with. You see who viewed yours, and a reply lands in your chat with a small copy of the status
+- Voice and video calls between 1:1 partners: every open tab rings, the first to answer takes it, and the chat keeps a note ("Missed voice call", "Video call, 4:12") with a call-back button. Calls that can't connect directly go through a locked-down relay (coturn), and the sound and picture stay encrypted end to end by WebRTC
 - Search across chats and inside a chat, with a jump to the message. It runs only in the browser, on the messages this device has loaded, the server never searches text, and the copy is wiped on log-out
 - "typing...", online and "last seen"
 - Offline sends wait in order and go out when the line is back, never twice. Missed messages are caught up by number
@@ -48,12 +49,14 @@ flowchart LR
     push -.->|notification| browser
     browser -->|"signed links, through Nginx"| store[("Garage<br/>files, plain S3")]
     a -.->|"signs links, checks uploads"| store
+    browser <-.->|"calls: WebRTC, direct<br/>or through the relay"| turn["coturn<br/>call relay"]
 ```
 
 - **PostgreSQL is the truth.** Redis only holds facts that may be lost: who is online, one-time tickets, rate limits, and pub/sub between the copies.
 - **No sticky sessions.** Nothing about a user lives in one copy's memory, so any request or live line can go to either copy.
 - **Notifications are a side job.** A send never waits for RabbitMQ, and jobs carry ids, never message text.
 - **Files skip the backend.** The backend checks membership and signs a short-lived link, and the bytes go straight between the browser and the store.
+- **Calls skip the backend too.** It only rings, passes the browsers' signals along the live line, and writes the call's note. The sound and picture go browser to browser, or through the relay when a network blocks that.
 
 How a merge reaches the server:
 
@@ -161,9 +164,10 @@ Details: [docs/kubernetes.md](docs/kubernetes.md).
 - **The server never reads message text**: no text in notifications and no server-side search, ready for end-to-end encryption later ([D12](DECISIONS.md#d12-encryption-is-a-later-phase)).
 - **Plain WebSockets, no Socket.IO**: reconnects, catch-up and "got it" replies are built by hand ([D4](DECISIONS.md#d4-plain-websockets-no-socketio)).
 - **Files on signed links, plain S3**: the size and type are part of the signature, so the store itself refuses anything else, and Garage was picked by measuring memory on a 2 GB server ([D38](DECISIONS.md#d38-files-and-voice-notes-t36)).
+- **Calls: signaling on the live line, media peer to peer**: Redis keeps who's in a call with a timer, so a second call gets "busy" and a call nobody answers becomes a missed call after 30 s, written exactly once even with two copies ([D42](DECISIONS.md#d42-voice-and-video-calls-t40)).
 - **AWS is optional**: the app has no AWS code, and everything AWS-only lives in `deploy/aws/` ([D29](DECISIONS.md#d29-aws-is-optional-never-required)).
 
-All 35 decisions, with the reasons: [DECISIONS.md](DECISIONS.md).
+All 43 decisions, with the reasons: [DECISIONS.md](DECISIONS.md).
 
 ## Run it yourself
 
@@ -203,8 +207,8 @@ npm ci && npm run lint && npm run build
 
 ## Tech stack
 
-- **Backend:** Python 3.13, FastAPI, SQLAlchemy 2 + Alembic, PostgreSQL 17, Redis 8, RabbitMQ 4 (pika), Garage (S3 file storage), Web Push (pywebpush), pytest
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS, shadcn/ui
+- **Backend:** Python 3.13, FastAPI, SQLAlchemy 2 + Alembic, PostgreSQL 17, Redis 8, RabbitMQ 4 (pika), Garage (S3 file storage), Web Push (pywebpush), coturn (call relay), pytest
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS, shadcn/ui, WebRTC
 - **Running it:** Docker Compose, Nginx, Kubernetes (kind, Kustomize)
 - **Cloud and CI:** AWS (EC2, ECR, SSM, CloudWatch) with Terraform, GitHub Actions, Let's Encrypt
 - **Measuring it:** Prometheus, Grafana, k6

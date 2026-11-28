@@ -9,12 +9,14 @@ import { ChatColumn } from "./ChatColumn"
 import { Conversation } from "./Conversation"
 import { IconRail } from "./IconRail"
 import { SidePanel } from "./SidePanel"
-import { isEvent, type ChatSummary, type NarrowView, type ServerMessage } from "./types"
+import { isEvent, type CallData, type ChatSummary, type NarrowView, type ServerMessage } from "./types"
 import { useGroupMembers } from "./useGroupMembers"
 import { useOutbox } from "./useOutbox"
 import { useHistoryLoad } from "./useSearch"
 import { useTyping } from "./useTyping"
 import { useVisibleArea } from "./useVisibleArea"
+import { CallScreen } from "@/features/calls/CallScreen"
+import { useCalls } from "@/features/calls/useCalls"
 import type { Section } from "@/features/status/SectionTabs"
 import { StatusColumn } from "@/features/status/StatusColumn"
 import { StatusComposer, type Draft } from "@/features/status/StatusComposer"
@@ -75,6 +77,8 @@ export function ChatScreen({ user }: { user: User }) {
   const [draft, setDraft] = useState<Draft | null>(null)
   const [statusProblem, setStatusProblem] = useState<string | null>(null)
   const statusUnseen = statuses.feed?.people.some((person) => !person.all_viewed) ?? false
+  // Voice and video calls (D42): one at a time, shown over everything
+  const calls = useCalls()
 
   // This device's copy of my messages, for search (D40). First, so it's open
   // for everything below.
@@ -248,11 +252,16 @@ export function ChatScreen({ user }: { user: User }) {
           }
         : chat.last_message
       // Sending counts as reading everything above it (T14), like on the server.
-      // Their new message adds 1, but a group note doesn't (D39). If the chat is open and you're
+      // Their new message adds 1, but a group note doesn't (D39), and of the call
+      // notes only a missed call does (D42). If the chat is open and you're
       // looking, the Conversation sends "read" and sets it back to 0 before the screen is drawn.
+      const counts =
+        message.kind === "call"
+          ? (message.data as CallData | null)?.outcome === "missed"
+          : message.kind !== "system"
       let unread = chat.unread
       if (message.sender_id === user.id) unread = 0
-      else if (isNew && message.kind !== "system") unread += 1
+      else if (isNew && counts) unread += 1
       return [{ ...chat, last_message: lastMessage, unread }, ...all.filter((c) => c.id !== chat.id)]
     })
   }
@@ -377,6 +386,9 @@ export function ChatScreen({ user }: { user: User }) {
             onJumped={() => setJump(null)}
             history={history}
             onOpenHit={openHit}
+            onCall={
+              openChat.kind === "direct" && !openChat.left ? (video) => calls.start(openChat, video) : null
+            }
           />
           <SidePanel
             chat={openChat}
@@ -407,6 +419,7 @@ export function ChatScreen({ user }: { user: User }) {
           onDeleted={statuses.reload}
         />
       )}
+      <CallScreen calls={calls} />
       {draft && (
         <StatusComposer
           draft={draft}

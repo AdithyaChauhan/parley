@@ -110,6 +110,14 @@ export function shownUpTo(chatId: string) {
   return read.get(chatId) ?? 0
 }
 
+// A call's event: ring, accept, decline, a signal, "still here" or hang up (D42).
+// Returns false if the line isn't open, so the call can say so.
+export function sendCallEvent(type: string, data: object) {
+  if (socket?.readyState !== WebSocket.OPEN) return false
+  send(type, data)
+  return true
+}
+
 // "I'm typing in this chat", at most once every 3 seconds. Never saved (D20).
 export function sendTyping(chatId: string) {
   const now = Date.now()
