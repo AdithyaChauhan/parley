@@ -1,7 +1,8 @@
 import { useRef, type PointerEvent, type ReactNode } from "react"
-import { Ban, Pencil, SmilePlus, Trash2 } from "lucide-react"
+import { Ban, KeyRound, Lock, LockOpen, Pencil, SmilePlus, Trash2 } from "lucide-react"
 import { Avatar } from "@/components/Avatar"
 import { Ticks } from "@/components/Ticks"
+import type { ChatSecurity } from "@/lib/e2ee"
 import { cn } from "@/lib/utils"
 import { FileContent } from "./FileContent"
 import { noteText } from "./groupNotes"
@@ -58,6 +59,34 @@ export function SystemNote({ message, myId }: { message: Message; myId: string }
   return (
     <p className="mx-auto max-w-[85%] rounded-lg bg-card/70 px-3 py-1.5 text-center text-label text-muted-foreground">
       {noteText(message.data as SystemData, myId)}
+    </p>
+  )
+}
+
+// The top of a direct chat (D43): it's end-to-end encrypted, or why not yet.
+// Pale yellow with a lock, like WhatsApp's.
+export function EncryptionBanner({ security, name }: { security: ChatSecurity; name: string }) {
+  if (security !== "encrypted" && security !== "plain") return null
+  const encrypted = security === "encrypted"
+  const Icon = encrypted ? Lock : LockOpen
+  return (
+    <p className="mx-auto flex max-w-[85%] items-start gap-2 rounded-lg bg-file-yellow px-3 py-2 text-label text-foreground/80">
+      <Icon className="mt-0.5 size-3.5 shrink-0 text-file-yellow-icon" />
+      <span>
+        {encrypted
+          ? "Messages are end-to-end encrypted. No one outside this chat, not even Parley, can read them."
+          : `Messages here aren't end-to-end encrypted yet, because ${name} hasn't logged in since it arrived. New messages will be once they do.`}
+      </span>
+    </p>
+  )
+}
+
+// "Ben's security code changed": written by this device when their key changed (D43)
+export function KeyChangedNote({ name }: { name: string }) {
+  return (
+    <p className="mx-auto flex max-w-[85%] items-center gap-1.5 rounded-lg bg-card/70 px-3 py-1.5 text-center text-label text-muted-foreground">
+      <KeyRound className="size-3.5 shrink-0" />
+      {name}'s security code changed
     </p>
   )
 }
@@ -163,6 +192,16 @@ function ReactionCounts({
   )
 }
 
+// Locked for a key this browser doesn't have: from before a new log-in, here or on their side (D43)
+function NotReadable() {
+  return (
+    <span className="flex items-center gap-1.5 text-muted-foreground italic">
+      <Lock className="size-3.5 shrink-0" />
+      Not readable on this device
+    </span>
+  )
+}
+
 function Deleted() {
   return (
     <span className="flex items-center gap-1.5 text-muted-foreground italic">
@@ -237,6 +276,8 @@ export function MessageBubble({
   const isFile = message.kind === "file" && !message.deleted
   const content = message.deleted ? (
     <Deleted />
+  ) : message.unreadable ? (
+    <NotReadable />
   ) : isFile ? (
     <FileContent chatId={chatId} message={message} onCancel={onCancel} />
   ) : message.data && "status" in message.data ? (

@@ -12,6 +12,7 @@ from app.chats.models import Chat, ChatMember
 from app.chats.service import Bookmarks, get_member, low_moved, member_ids
 from app.db import SessionLocal
 from app.files.cleanup import erase_now
+from app.keys.service import check_text
 from app.limits import service as limits
 from app.live import bus
 from app.messages import actions
@@ -55,7 +56,7 @@ def send_message(
         # A reply to a status: a normal text, with a copy of the status in data (D41)
         with SessionLocal() as db:
             data = quote_for_reply(db, chat_id, me.id, body.status_id)
-    return save_and_push(chat_id, me, response, body.client_msg_id, body.body, data=data)
+    return save_and_push(chat_id, me, response, body.client_msg_id, body.body, data=data, enc=body.enc)
 
 
 def save_and_push(
@@ -63,19 +64,25 @@ def save_and_push(
     me: User,
     response: Response,
     client_msg_id: uuid.UUID,
-    body: str,
+    body: str | None,
     kind: str = "text",
     data: dict | None = None,
     upload_id: uuid.UUID | None = None,
+    enc=None,
 ) -> MessageOut:
-    """Save one message, then tell everyone. Texts and files both end up here."""
+    """Save one message, then tell everyone. Texts and files both end up here.
+    A text is plain (body) or end-to-end encrypted (enc), never both (D43)."""
     with SessionLocal() as db:
         mine = _member(db, chat_id, me)
+        if kind == "text":
+            # Encrypted with both current keys, or plain only while someone
+            # has no key yet (D43). Files stay plain.
+            check_text(db, chat_id, me.id, enc)
         # My bookmarks before this send moves them to its number (D20)
         before = Bookmarks(mine.delivered_up_to, mine.read_up_to)
 
         try:
-            saved, created = add_message(db, chat_id, me.id, client_msg_id, body, kind, data, upload_id)
+            saved, created = add_message(db, chat_id, me.id, client_msg_id, body, kind, data, upload_id, enc)
         except NotAMember:
             # Left or removed: the chat is read-only for them now (D37).
             raise HTTPException(status.HTTP_403_FORBIDDEN, "You're no longer a member of this group")
@@ -166,7 +173,7 @@ def unreact(chat_id: uuid.UUID, seq: Seq, me: User = Depends(get_current_user)):
 def edit(chat_id: uuid.UUID, seq: Seq, body: EditMessageRequest, me: User = Depends(get_current_user)):
     limits.enforce(limits.SEND, me.id)
     with SessionLocal() as db:
-        return _finish_change(db, actions.edit_message(db, chat_id, me.id, seq, body.body), me)
+        return _finish_change(db, actions.edit_message(db, chat_id, me.id, seq, body.body, body.enc), me)
 
 
 @router.delete("/{seq}", response_model=MessageOut)

@@ -5,6 +5,7 @@
 // The copy only ever helps. If the browser refuses (no space, private mode),
 // chat carries on and search just finds less, so nothing here throws.
 import { api, ApiError, isBusy } from "@/lib/api"
+import { openPage } from "@/lib/e2ee"
 import { isEvent, type ChatSummary, type FileData, type MessagePage, type ServerMessage } from "@/features/chat/types"
 
 const PREFIX = "parley-copy-"
@@ -198,7 +199,8 @@ export async function keep(messages: ServerMessage[], live = false) {
 async function getPage(path: string) {
   for (let tries = 1; ; tries++) {
     try {
-      return await api<MessagePage>(path)
+      // Encrypted words opened here, so the copy holds what you'd search for (D43)
+      return await openPage(await api<MessagePage>(path))
     } catch (error) {
       const slowDown = (error instanceof ApiError && error.status === 429) || isBusy(error)
       if (!slowDown || tries === 5) throw error

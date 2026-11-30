@@ -1,10 +1,61 @@
-import { ArrowLeft, ChevronLeft, ChevronRight } from "lucide-react"
+import { useEffect, useState } from "react"
+import { ArrowLeft, ChevronLeft, ChevronRight, Lock } from "lucide-react"
 import { Avatar } from "@/components/Avatar"
+import { safetyNumber } from "@/lib/e2ee"
 import { cn } from "@/lib/utils"
 import { GroupMembers, GroupName } from "./GroupPanel"
 import { SharedFiles } from "./SharedFiles"
 import { lastSeenText } from "./time"
 import { tintFor, type ChatSummary, type GroupMember } from "./types"
+import { useEncryption } from "./useEncryption"
+
+// A direct chat's encryption (D43): the 60-digit safety number, in 12 groups of
+// 5, to compare with the other person's screen. Or why there isn't one yet.
+function Encryption({ chat }: { chat: ChatSummary }) {
+  const { security, version } = useEncryption(chat)
+  const [number, setNumber] = useState<string | null>(null)
+  const partnerId = chat.other_user_id
+
+  // Worked out again whenever a key changes (version), even if the chat stays encrypted
+  useEffect(() => {
+    let ignore = false
+    if (security === "encrypted" && partnerId) safetyNumber(partnerId).then((value) => !ignore && setNumber(value))
+    return () => {
+      ignore = true
+    }
+  }, [security, partnerId, version])
+
+  if (security === "none" || security === "checking") return null
+  return (
+    <section className="pb-5">
+      <h3 className="mb-2 flex items-center gap-1.5 text-label">
+        <Lock className="size-3.5" />
+        Encryption
+      </h3>
+      {security === "encrypted" && number && (
+        <>
+          <p className="grid max-w-80 grid-cols-4 gap-x-3 gap-y-1 rounded-lg bg-row-selected p-3 text-sm tracking-wider tabular-nums">
+            {number.match(/\d{5}/g)?.map((group, i) => <span key={i}>{group}</span>)}
+          </p>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Your safety number with {chat.name}. Compare it with their screen, in person or on a call. If it matches,
+            nobody can read your messages in between.
+          </p>
+        </>
+      )}
+      {security === "plain" && (
+        <p className="text-sm text-muted-foreground">
+          Not encrypted yet: {chat.name} hasn't logged in since end-to-end encryption arrived.
+        </p>
+      )}
+      {security === "replaced" && (
+        <p className="text-sm text-muted-foreground">
+          You logged in on another browser, so this one no longer holds your key.
+        </p>
+      )}
+    </section>
+  )
+}
 
 type SidePanelProps = {
   chat: ChatSummary
@@ -96,6 +147,10 @@ export function SidePanel({
             onChatChanged={onChatChanged}
           />
         )}
+
+        {/* A direct chat: its safety number (D43) */}
+        {/* Its own key: SharedFiles below uses the chat id, and two siblings can't share one */}
+        {!group && <Encryption key={`encryption-${chat.id}`} chat={chat} />}
 
         {/* Everything shared in this chat (D38) */}
         <SharedFiles key={chat.id} chatId={chat.id} />

@@ -14,6 +14,14 @@ REAL_KINDS = ("text", "file")
 EVENT_KINDS = ("reaction", "edit", "delete")
 
 
+# Either plain (none of the four parts) or encrypted (all four, and an empty body).
+ENCRYPTED_VALID = (
+    "(ciphertext IS NULL AND iv IS NULL AND sender_key_id IS NULL AND recipient_key_id IS NULL)"
+    " OR (ciphertext IS NOT NULL AND iv IS NOT NULL AND sender_key_id IS NOT NULL"
+    " AND recipient_key_id IS NOT NULL AND body = '')"
+)
+
+
 class Message(Base):
     """One message in one chat, numbered #1, #2, #3 inside that chat (D9)."""
 
@@ -28,6 +36,9 @@ class Message(Base):
         ),
         # The side panel's file list reads only these rows (T36).
         Index("messages_chat_file_seq", "chat_id", "seq", postgresql_where=text("kind = 'file'")),
+        # An encrypted text (D43) has all four parts and no readable text at all,
+        # so the database itself refuses to keep both.
+        CheckConstraint(ENCRYPTED_VALID, name="messages_encrypted_valid"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -61,6 +72,14 @@ class Message(Base):
     # The number of the last change to this message, 0 if none. Pushes can
     # arrive out of order, so the app keeps whichever copy has the higher one.
     state_seq: Mapped[int] = mapped_column(server_default="0")
+    # End-to-end encrypted texts in direct chats (D43). The body is empty, and
+    # these hold the AES-GCM ciphertext and its IV (base64), plus the two public
+    # keys it was locked with, so the app knows which keys open it. The server
+    # can't read any of it. Null for plain messages.
+    ciphertext: Mapped[str | None] = mapped_column(Text)
+    iv: Mapped[str | None] = mapped_column(Text)
+    sender_key_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user_keys.id"))
+    recipient_key_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user_keys.id"))
 
 
 class Reaction(Base):

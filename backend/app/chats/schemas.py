@@ -4,6 +4,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from app.auth.schemas import Email
+from app.messages.schemas import Encrypted
 
 
 # --- What comes in ---
@@ -35,7 +36,11 @@ class BookmarksOut(BaseModel):
 class LastMessageOut(BaseModel):
     seq: int
     # Only the start of the text: the grey line under the chat's name.
+    # Empty for an encrypted text: the app opens enc and cuts it itself (D43).
     preview: str
+    enc: Encrypted | None
+    # Bound into an encrypted text's lock, so the app needs it to open enc (D43).
+    client_msg_id: uuid.UUID
     created_at: datetime
     # "text", or "system" for a group note: then preview is empty and the app
     # writes the words from data (D37).

@@ -1,5 +1,6 @@
 import { useRef, useState } from "react"
 import { api, ApiError, isBusy, isUnreachable } from "@/lib/api"
+import { keyRefusal, openMessage, recheckKeys, sealText } from "@/lib/e2ee"
 import { putFile, rememberLocal, type PreparedFile } from "@/lib/files"
 import { announce, useLiveEvents } from "@/lib/live"
 import type { StatusQuote } from "@/features/status/types"
@@ -19,6 +20,7 @@ type FileJob = { blob: Blob; fileId?: string; abort?: () => void; cancelled: boo
 //   - Too many sends (429, D24) or a busy server (503, D34): the same "waiting",
 //     but it goes again by itself after the server's Retry-After, still in order.
 //   - A real refusal (like 422): "Not sent, tap to retry", and the next one goes on.
+//   - Keys changed (409, D43): fetch them again, lock it again and resend, up to twice.
 // Each message keeps its clientMsgId for every try, so if one did get through
 // before the drop, the server hands back that first copy instead of a double (D18).
 export function useOutbox(myId: string) {
@@ -39,6 +41,8 @@ export function useOutbox(myId: string) {
   async function sendQueue(chatId: string) {
     if (busy.current.has(chatId)) return // already going: it will reach the new ones too
     busy.current.add(chatId)
+    // Times each message was locked again after a key change (D43)
+    const relocked = new Map<string, number>()
     try {
       while (true) {
         // Files have their own queue, so a big upload doesn't hold up a text
@@ -49,19 +53,22 @@ export function useOutbox(myId: string) {
 
         mark("sending")
         try {
+          // Locked on every try, with the keys as they are now: plain or encrypted (D43)
+          const text = await sealText(chatId, next.clientMsgId, next.body)
           const reply = await api<ServerMessage>(`/chats/${chatId}/messages`, {
             method: "POST",
             body: {
               client_msg_id: next.clientMsgId,
-              body: next.body,
+              ...text,
               // A reply to a status (D41): the server adds its own copy of it
               ...(next.data && "status" in next.data && { status_id: next.data.status.id }),
             },
           })
           update(chatId, (list) => list.filter((m) => m.clientMsgId !== next.clientMsgId))
           // The reply is a saved message, like a pushed one, so it goes in the same way:
-          // the chat list moves, and a skipped number starts a catch-up (D21)
-          announce({ type: "message.new", data: reply })
+          // the chat list moves, and a skipped number starts a catch-up (D21).
+          // Opened like a push too, so the screen gets the words (D43).
+          announce({ type: "message.new", data: await openMessage(reply) })
         } catch (error) {
           const waitAll = () =>
             update(chatId, (list) =>
@@ -79,6 +86,16 @@ export function useOutbox(myId: string) {
             waitAll()
             return
           }
+          // A key changed since this was locked (D43): look again, then lock it again
+          const refusal = keyRefusal(error)
+          const tries = relocked.get(next.clientMsgId) ?? 0
+          if (refusal === "recheck" && tries < 2) {
+            relocked.set(next.clientMsgId, tries + 1)
+            await recheckKeys(chatId)
+            continue
+          }
+          // This browser's key was replaced: the chat shows why (Conversation)
+          if (refusal === "replaced") recheckKeys(chatId)
           mark("failed")
         }
       }

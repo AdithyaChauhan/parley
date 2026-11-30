@@ -112,7 +112,7 @@ export function MessageMenu({
           </div>
           {menu.mode === "all" && (
             <>
-              {menu.message.kind === "text" && (
+              {menu.message.kind === "text" && !menu.message.unreadable && (
                 <button type="button" onClick={onCopy} className={rowClass}>
                   <Copy className="size-4 text-muted-foreground" />
                   Copy

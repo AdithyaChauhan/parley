@@ -55,6 +55,7 @@ export function previewText(chat: ChatSummary, myId: string) {
   const last = chat.last_message
   if (!last) return "No messages yet"
   if (last.deleted) return "This message was deleted"
+  if (last.unreadable) return "Not readable on this device" // locked for another login's key (D43)
   if (last.kind === "system" && last.data) return noteText(last.data as SystemData, myId)
   if (last.kind === "file" && last.data) return fileLine(chat, last.data as FileData, last.sender_name)
   if (last.kind === "call" && last.data) {
@@ -77,8 +78,8 @@ export function memberNames(members: GroupMember[] | null, myId: string) {
 export function groupError(error: unknown) {
   if (error instanceof ApiError) {
     const detail = (error.body as { detail?: unknown } | null)?.detail
-    // 400, 403 and 404 carry a sentence written for people, like "No account with ben@example.com"
-    if ([400, 403, 404].includes(error.status) && typeof detail === "string") return `${detail}.`
+    // 400, 403, 404 and 409 carry a sentence written for people, like "No account with ben@example.com"
+    if ([400, 403, 404, 409].includes(error.status) && typeof detail === "string") return `${detail}.`
     if (error.status === 429) return "Slow down a moment."
   }
   if (isBusy(error)) return "Busy, try again in a moment."

@@ -1,8 +1,11 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type DragEvent } from "react"
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type DragEvent } from "react"
 import { ArrowLeft, FolderUp, Phone, Search, Video } from "lucide-react"
 import { Avatar } from "@/components/Avatar"
+import { Button } from "@/components/ui/button"
+import { useAuth } from "@/features/auth/useAuth"
 import { CallNote } from "@/features/calls/CallNote"
 import { api } from "@/lib/api"
+import { keyRefusal, openMessage, recheckKeys, sealText, type Notice } from "@/lib/e2ee"
 import { prepareFile, type PreparedFile } from "@/lib/files"
 import { keep, type Kept } from "@/lib/localCopy"
 import { reportRead, sendTyping, windowInFront } from "@/lib/live"
@@ -10,7 +13,7 @@ import { cn } from "@/lib/utils"
 import { EditBox, MessageBox } from "./MessageBox"
 import { MessageMenu, type OpenMenu } from "./MessageMenu"
 import { groupError, memberNames } from "./groupNotes"
-import { MessageBubble, SystemNote, type BubbleActions } from "./MessageBubble"
+import { EncryptionBanner, KeyChangedNote, MessageBubble, SystemNote, type BubbleActions } from "./MessageBubble"
 import { ChatSearch } from "./SearchResults"
 import { lastSeenText } from "./time"
 import {
@@ -22,6 +25,7 @@ import {
   type NarrowView,
   type ServerMessage,
 } from "./types"
+import { useEncryption } from "./useEncryption"
 import { useMessages } from "./useMessages"
 import type { HistoryLoad } from "./useSearch"
 import type { Typist } from "./useTyping"
@@ -37,6 +41,20 @@ const CLOCK_EVERY_MS = 30_000
 // How much of the list is below what you can see, in pixels
 function hiddenBelow(list: HTMLElement) {
   return list.scrollHeight - list.scrollTop - list.clientHeight
+}
+
+// Where each "security code changed" note goes (D43): right after the last
+// saved message numbered at or below where it happened. Notes past the newest
+// saved message go at the very end, under the key "end".
+function noticesAfter(messages: Message[], notices: Notice[]) {
+  const saved = messages.filter((message) => message.seq !== null)
+  const placed = new Map<string, Notice[]>()
+  for (const notice of notices) {
+    const before = saved.findLast((message) => (message.seq ?? 0) <= notice.afterSeq)
+    const at = before && before !== saved.at(-1) ? before.clientMsgId : "end"
+    placed.set(at, [...(placed.get(at) ?? []), notice])
+  }
+  return placed
 }
 
 type ConversationProps = {
@@ -87,6 +105,10 @@ export function Conversation({
 }: ConversationProps) {
   const { messages, gapFreeSeq, theirDelivered, theirRead, hasMore, loading, failed, loadOlder, loadBackTo, applyChange } =
     useMessages(chat.id, myId, unsent, { seq: chat.last_message?.seq ?? 0, checks: listChecks, lineDown })
+  // Is this chat end-to-end encrypted, and did their key change (D43)?
+  const { security, notices } = useEncryption(chat)
+  const placedNotices = noticesAfter(messages, notices)
+  const { logout } = useAuth()
   const listRef = useRef<HTMLDivElement>(null)
   // How far from the bottom you were when older messages were asked for
   const fromBottom = useRef<number | null>(null)
@@ -135,26 +157,39 @@ export function Conversation({
 
   const age = (message: Message) => now - Date.parse(message.createdAt)
   const canEdit = (message: Message) =>
-    message.senderId === myId && message.kind === "text" && age(message) < EDIT_FOR_MS
+    message.senderId === myId && message.kind === "text" && !message.unreadable && age(message) < EDIT_FOR_MS
   const canDelete = (message: Message) => message.senderId === myId && age(message) < DELETE_FOR_MS
 
   // One change to a saved message. The reply is the message as it is now, so
   // it shows at once, even if the live push is lost (D24). The push still comes,
-  // with the change's number.
-  async function change(message: Message, path: string, method: string, body?: unknown) {
-    try {
-      const changed = await api<ServerMessage>(`/chats/${chat.id}/messages/${message.seq}${path}`, { method, body })
-      applyChange(changed)
-      keep([changed]) // the push does this too, unless Redis is down (D24)
-    } catch (error) {
-      showHint(groupError(error))
+  // with the change's number. makeBody runs on each try: an edit is locked again
+  // if a key changed in between (D43).
+  async function change(message: Message, path: string, method: string, makeBody?: () => Promise<unknown>) {
+    for (let tries = 0; ; tries++) {
+      try {
+        const body = await makeBody?.()
+        const reply = await api<ServerMessage>(`/chats/${chat.id}/messages/${message.seq}${path}`, { method, body })
+        const changed = await openMessage(reply) // its words, if encrypted (D43)
+        applyChange(changed)
+        keep([changed]) // the push does this too, unless Redis is down (D24)
+        return
+      } catch (error) {
+        const refusal = keyRefusal(error)
+        if (refusal === "recheck" && tries === 0) {
+          await recheckKeys(chat.id)
+          continue
+        }
+        if (refusal === "replaced") recheckKeys(chat.id)
+        showHint(groupError(error))
+        return
+      }
     }
   }
 
   // Tap the one I already picked to take it back; any other replaces it (D39)
   function toggleReaction(message: Message, emoji: string) {
     if (message.reactions[emoji]?.includes(myId)) change(message, "/reaction", "DELETE")
-    else change(message, "/reaction", "PUT", { emoji })
+    else change(message, "/reaction", "PUT", async () => ({ emoji }))
   }
 
   const myReaction = (message: Message) =>
@@ -411,38 +446,40 @@ export function Conversation({
       >
         {loading && <p className="m-auto text-sm text-muted-foreground">Loading messages...</p>}
         {failed && <p className="m-auto text-sm text-muted-foreground">Can't reach Parley. Reload to try again.</p>}
+        {/* At the top of the chat, like WhatsApp: encrypted, or why not yet (D43) */}
+        {!loading && !failed && <EncryptionBanner security={security} name={chat.name} />}
         {!loading && !failed && messages.length === 0 && (
           <p className="m-auto text-sm text-muted-foreground">No messages yet. Say hi!</p>
         )}
-        {messages.map((message) =>
-          message.kind === "system" ? (
-            <SystemNote key={message.clientMsgId} message={message} myId={myId} />
-          ) : message.kind === "call" ? (
-            <CallNote
-              key={message.clientMsgId}
-              message={message}
-              mine={message.senderId === myId}
-              onCallBack={onCall ?? undefined}
-            />
-          ) : (
-            <MessageBubble
-              key={message.clientMsgId}
-              message={message}
+        {messages.map((message) => (
+          <Fragment key={message.clientMsgId}>
+            {message.kind === "system" ? (
+              <SystemNote message={message} myId={myId} />
+            ) : message.kind === "call" ? (
+              <CallNote message={message} mine={message.senderId === myId} onCallBack={onCall ?? undefined} />
+            ) : (
+              <MessageBubble
+                message={message}
               // A direct chat: anyone who isn't me is the other person. A group: whoever sent it,
               // in a color that stays theirs (D37)
-              senderName={group ? message.senderName : chat.name}
-              senderTint={tintFor(group ? message.senderId : chat.id)}
-              mine={message.senderId === myId}
-              group={group}
-              receipt={receiptFor(message.seq)}
-              onRetry={() => onRetry(message)}
-              chatId={chat.id}
-              onCancel={() => onCancel(message)}
-              myId={myId}
-              actions={actionsFor(message)}
-            />
-          ),
-        )}
+                senderName={group ? message.senderName : chat.name}
+                senderTint={tintFor(group ? message.senderId : chat.id)}
+                mine={message.senderId === myId}
+                group={group}
+                receipt={receiptFor(message.seq)}
+                onRetry={() => onRetry(message)}
+                chatId={chat.id}
+                onCancel={() => onCancel(message)}
+                myId={myId}
+                actions={actionsFor(message)}
+              />
+            )}
+            {placedNotices.get(message.clientMsgId)?.map((notice) => (
+              <KeyChangedNote key={notice.time} name={notice.name} />
+            ))}
+          </Fragment>
+        ))}
+        {placedNotices.get("end")?.map((notice) => <KeyChangedNote key={notice.time} name={notice.name} />)}
       </div>
 
       {menu && menuMessage && (
@@ -491,6 +528,14 @@ export function Conversation({
           <p className="flex min-h-16 items-center justify-center rounded-panel bg-card/60 px-4 text-center text-sm text-muted-foreground">
             You can't send messages to this group because you're no longer a member.
           </p>
+        ) : security === "replaced" ? (
+          // A newer login has my key: this browser can't lock or open new messages (D43)
+          <div className="flex min-h-16 flex-col items-center justify-center gap-2 rounded-panel bg-card/60 px-4 py-3 text-center text-sm text-muted-foreground sm:flex-row sm:gap-4">
+            <p>You logged in on another browser, so this one can't read or send new encrypted messages.</p>
+            <Button type="button" onClick={logout} className="shrink-0">
+              Log in again here
+            </Button>
+          </div>
         ) : (
           <>
             {hint && (
@@ -513,9 +558,10 @@ export function Conversation({
                 key={editing.clientMsgId}
                 original={editing.body}
                 onCancel={() => setEditing(null)}
-                onSave={(body) => {
+                onSave={(text) => {
                   setEditing(null)
-                  change(editing, "", "PATCH", { body })
+                  // Locked again, with a fresh IV, if the chat is encrypted (D43)
+                  change(editing, "", "PATCH", () => sealText(chat.id, editing.clientMsgId, text))
                 }}
               />
             )}

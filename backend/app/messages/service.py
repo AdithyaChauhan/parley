@@ -25,6 +25,17 @@ def _find_sent(db: Session, sender_id: uuid.UUID, client_msg_id: uuid.UUID) -> M
     )
 
 
+def set_text(message: Message, body: str | None, enc=None) -> None:
+    """A text's words: plain in body, or encrypted in the four columns with an
+    empty body (D43). Setting one clears the other, so an edit can't leave old
+    words behind. enc is a schemas.Encrypted, or None."""
+    message.body = body if enc is None else ""
+    message.ciphertext = None if enc is None else enc.ciphertext
+    message.iv = None if enc is None else enc.iv
+    message.sender_key_id = None if enc is None else enc.sender_key_id
+    message.recipient_key_id = None if enc is None else enc.recipient_key_id
+
+
 def take_seq(db: Session, chat_id: uuid.UUID) -> int | None:
     """The chat's next number (D18). This UPDATE locks the chat's row until the
     commit, so another sender, or a member change, in the same chat waits here,
@@ -56,6 +67,7 @@ def add_message(
     kind: str = "text",
     data: dict | None = None,
     upload_id: uuid.UUID | None = None,
+    enc=None,
 ) -> tuple[Message, bool]:
     """Save a message with its chat's next number (#1, #2, #3...).
     Returns (message, created). Sending the same client_msg_id again returns
@@ -63,7 +75,8 @@ def add_message(
     A file's message also claims its upload in the same transaction, so a saved
     message's file can never be swept up as "never sent" (D38).
     Raises NotAMember if the sender has left the chat or was removed, and
-    UploadTaken if another message already has this upload."""
+    UploadTaken if another message already has this upload.
+    enc: an encrypted text (D43), saved with an empty body."""
     already_sent = _find_sent(db, sender_id, client_msg_id)
     if already_sent is not None:
         return already_sent, False
@@ -82,9 +95,8 @@ def add_message(
         raise NotAMember
 
     mark_sent(db, chat_id, sender_id, seq)
-    message = Message(
-        chat_id=chat_id, seq=seq, sender_id=sender_id, client_msg_id=client_msg_id, body=body, kind=kind, data=data
-    )
+    message = Message(chat_id=chat_id, seq=seq, sender_id=sender_id, client_msg_id=client_msg_id, kind=kind, data=data)
+    set_text(message, body, enc)
     db.add(message)
     try:
         if upload_id is not None:

@@ -1796,3 +1796,38 @@ The two bookmark columns (delivered_up_to, read_up_to) exist but nothing writes 
 - What happens if the live line drops mid-call: nothing for the call itself, because the media doesn't use the line. The app says "still here" every 20 s, and the server ends a call only after 90 s of quiet. Back online, the app checks the call is still on.
 - What I'd check first if it broke: whether `call.ring` reaches the other tab (the live line), then the browser's connection state. If it connects on Wi-Fi but not on mobile data, the relay is the problem: the ports, `TURN_EXTERNAL_IP`, or an expired login.
 - What still confuses me: the signaling goes through our server, so a dishonest server could swap the keys in the offer. Nothing checks them yet. That's listed as a known limit in D42.
+
+### Task 41: End-to-end encryption for 1:1 text
+**What was built**
+- `backend/app/keys/`: a new `user_keys` table (one public key per login, the newest is current), `POST /api/keys` for a new login's key, `GET /api/keys/{user_id}` for someone's current key, and `GET /api/keys/id/{key_id}` for an older one. Only the owner and their direct-chat partners get a key; everyone else gets the same 404. A new key sends a thin `key` event to partners and my own tabs, and has a limit of 10 an hour.
+- `backend/app/keys/service.py`: `check_text`, the server's only rule for encrypted texts. In a direct chat where both people have keys, a text must be encrypted with both current keys. Otherwise it's refused with 409 and a reason the app understands ("Their key changed", "Your key was replaced by a newer login", "This chat is end-to-end encrypted"). Groups are never encrypted.
+- `backend/app/messages/`: four new columns on `messages` (`ciphertext`, `iv`, `sender_key_id`, `recipient_key_id`). A send or an edit brings either `body` or `enc`, never both. The size is checked (at most 16,024 base64 characters, which is 4,000 characters of text), the IV must be 12 bytes, and a delete erases all four. A database check refuses a row with both text and ciphertext.
+- `backend/app/chats/`: the chat list's last message carries `enc` and `client_msg_id`, so the app can open the preview.
+- Migration `f3b7d1e9a5c4`: expand only, a new table and four empty columns.
+- `backend/tests/test_e2ee.py`: 24 tests: who may fetch a key, key shapes, the limit, the `key` event, no text stored, sizes, plain refused once both have keys, old keys refused, groups, edit, delete and a retried send.
+- `frontend/src/lib/e2ee.ts`: everything secret. Making and keeping my key, fetching and comparing partners' keys, locking (`sealText`) and opening (`openMessage`, `openPage`, `openChats`), the "security code changed" notes, and the safety number.
+- Every way a message reaches the screen now opens it first: the live line (`live.ts`, in order), history and catch-up (`useMessages.ts`), the chat list (`ChatScreen.tsx`), search's copy (`localCopy.ts`) and my own send's reply (`useOutbox.ts`).
+- `useOutbox.ts` and `Conversation.tsx`: a text or an edit is locked on every try, with the keys as they are then. On a "keys changed" 409 the app fetches the keys again and locks it again (up to twice).
+- The screen: a pale yellow banner at the top of a direct chat (encrypted, or why not yet), "Not readable on this device", "Ben's security code changed", the safety number in the side panel, and "Log in again here" in a browser whose key was replaced.
+- `AuthProvider.tsx`: a new key on every log-in and sign-up, a check on every reload, and the key deleted on log-out (and when the session runs out).
+- README: "What end-to-end encryption covers here".
+
+**New ideas**
+- ECDH: two people each have a key pair. My private key with your public key gives the same secret as your private key with my public key, and nobody watching can work it out. Nothing secret ever travels.
+- HKDF: turns that shared secret into a proper AES key. Adding the chat id means each chat gets its own key, even between the same two keys.
+- AES-GCM: encrypts and also checks nothing was changed. The IV must never repeat with the same key, so every message and every edit gets a fresh random one. "Additional data" is bound in without being encrypted: the chat id, sender and message id, so a ciphertext can't be moved somewhere else.
+- A non-extractable key: Web Crypto can use it, but no code (not even ours) can read it out. It can still be saved in IndexedDB.
+- Key fingerprint and safety number: a short hash of a public key. The app remembers each partner's fingerprint and notices a change itself. The safety number is 30 digits from each person's key, put in sorted order so both screens show the same 60.
+- Why the server checks key ids it can't use: it can't read the message, but it can see a message is locked for a key nobody holds any more, and refuse it, so the sender locks it again for the new one.
+- Forward secrecy, and why Parley doesn't have it: real messengers change keys all the time, so a stolen key opens only a few messages. Here one pair of keys covers a chat until someone logs in again.
+
+**In my words** (draft by Claude Code; Adithya to review)
+- What "end-to-end" means here: a 1:1 text is locked in Ana's browser and unlocked in Ben's. Our server only ever holds the locked version, so even someone with the whole database can't read it.
+- Where the keys come from: every log-in makes a new key pair in the browser. The private half can't leave that browser, and log-out deletes it. Only the public half goes to the server, and only people Ana has a 1:1 chat with can fetch it.
+- How one message is locked: Ana's browser mixes her private key with Ben's public key (ECDH) to get a secret that Ben's browser can work out too. HKDF with the chat id turns it into the chat's AES key. Then AES-GCM locks the text with a new random IV, with the chat id, Ana's id and the message id bound in.
+- What the server still does: it stores the ciphertext and checks only its size, and that it was locked with both people's current keys. If not, it refuses with a 409, and the app fetches the new key and locks it again.
+- What happens when Ben logs in again: his new browser has a new key, so his older messages show "Not readable on this device" there. Ana's app sees that Ben's key fingerprint changed and writes "Ben's security code changed" itself. It doesn't trust the server to say so. Ben's old browser is told to log in again.
+- What the safety number is for: if our server swapped Ben's key for its own, it could read everything. Ana and Ben comparing the 60 digits on a call would catch that, because the numbers come from the keys each browser really uses.
+- What it doesn't protect: groups, files and statuses, the time and who talks to whom, and a server that sends bad app code. There's no forward secrecy either. All of that is in the README.
+- What I'd check first if it broke: whether both people have a key (`user_keys`), then whether the message names the keys the two browsers hold now. "Not readable" for everyone usually means a key changed, not that the crypto is broken.
+- What still confuses me: on the web, the code that does the encrypting comes from the same server we're protecting against. Apps from an app store don't have that problem in the same way.

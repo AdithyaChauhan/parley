@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useState } from "react"
 import { Eye } from "lucide-react"
 import { useAuth, type User } from "@/features/auth/useAuth"
 import { api } from "@/lib/api"
+import { keyPublished, openChats, recheckKeys, rememberChats } from "@/lib/e2ee"
 import { prepareFile } from "@/lib/files"
 import { keep, openCopy, syncCopy, type Kept } from "@/lib/localCopy"
 import { reportDelivered, shownUpTo, useLiveConnection, useLiveEvents } from "@/lib/live"
@@ -89,7 +90,9 @@ export function ChatScreen({ user }: { user: User }) {
   // My real chats, newest activity first. The first one opens on its own.
   useEffect(() => {
     let ignore = false
+    // Encrypted previews are opened first (D43)
     api<ChatSummary[]>("/chats")
+      .then(openChats)
       .then((list) => {
         if (ignore) return
         setChats(withMyReads(list))
@@ -108,6 +111,7 @@ export function ChatScreen({ user }: { user: User }) {
   // whole chats may have changed while it was down (D21)
   function reloadChats() {
     api<ChatSummary[]>("/chats")
+      .then(openChats)
       .then((list) => {
         setChats(withMyReads(list))
         setLoadFailed(false)
@@ -224,6 +228,7 @@ export function ChatScreen({ user }: { user: User }) {
 
   // From the "+" box. If we already had this chat, just open it.
   function chatStarted(chat: ChatSummary) {
+    rememberChats([chat]) // so its first message can be encrypted (D43)
     setChats((all) => {
       const list = all ?? []
       return list.some((c) => c.id === chat.id) ? list : [chat, ...list]
@@ -242,7 +247,10 @@ export function ChatScreen({ user }: { user: User }) {
       const lastMessage = isNew
         ? {
             seq: message.seq,
-            preview: message.body,
+            preview: message.body, // already opened, if it was encrypted (D43)
+            enc: message.enc,
+            client_msg_id: message.client_msg_id,
+            unreadable: message.unreadable,
             created_at: message.created_at,
             kind: message.kind as LastMessage["kind"], // events never come here
             sender_id: message.sender_id,
@@ -277,7 +285,14 @@ export function ChatScreen({ user }: { user: User }) {
         all.map((chat) => {
           const last = chat.last_message
           if (chat.id !== event.chat_id || last?.seq !== target.seq) return chat
-          const changed = { ...last, preview: target.body, data: target.data as LastMessage["data"], deleted: target.deleted }
+          const changed = {
+            ...last,
+            preview: target.body,
+            enc: target.enc,
+            unreadable: target.unreadable,
+            data: target.data as LastMessage["data"],
+            deleted: target.deleted,
+          }
           return { ...chat, last_message: changed }
         }),
     )
@@ -291,6 +306,12 @@ export function ChatScreen({ user }: { user: User }) {
   useLiveEvents((event) => {
     if (event.type === "hello") {
       reloadChats()
+      recheckKeys() // is this browser's key still mine? (D43)
+      return
+    }
+    // Someone published a new key: compare it here, never trusting the server's word (D43)
+    if (event.type === "key") {
+      keyPublished(event.data.user_id)
       return
     }
     if (event.type === "presence") {

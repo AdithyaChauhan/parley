@@ -55,6 +55,15 @@ export type CallData = { call_id: string; video: boolean; outcome: CallOutcome; 
 // Why a call ended, as the server says it: how it went, or why it never rang
 export type CallEnd = CallOutcome | "busy" | "not_allowed" | "limit" | "gone" | "unavailable"
 
+// An end-to-end encrypted text (D43): AES-GCM ciphertext and IV in base64, and
+// the two public keys it was locked with. Only the two people's browsers can open it.
+export type Encrypted = {
+  ciphertext: string
+  iv: string
+  sender_key_id: string
+  recipient_key_id: string
+}
+
 // The six reactions (D39). They must match the server's list exactly.
 export const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
 // Emoji → the people who picked it
@@ -67,7 +76,10 @@ export type ChatSummary = {
   name: string // the other person's name in a direct chat, the group's name in a group
   last_message: {
     seq: number
-    preview: string
+    preview: string // for an encrypted text, the app fills this in after opening enc (D43)
+    enc: Encrypted | null
+    client_msg_id: string // part of an encrypted text's lock, so needed to open it
+    unreadable?: boolean // set by the app: locked with a key this browser doesn't have
     created_at: string
     kind: "text" | "system" | "file" | "call"
     sender_id: string
@@ -99,7 +111,11 @@ export type ServerMessage = {
   sender_id: string
   sender_name: string // shown above the bubble in a group
   client_msg_id: string
+  // An encrypted text arrives with body "" and enc; the app opens it and puts
+  // the words here before anything else sees it (e2ee.ts, D43)
   body: string
+  enc: Encrypted | null
+  unreadable?: boolean // set by the app: "Not readable on this device"
   created_at: string
   // system = a group note, with data instead of text (D37); file = D38.
   // reaction, edit, delete = a change to another message, not one to show (D39)
@@ -148,6 +164,8 @@ export type LiveEvent =
   | { type: "pong"; data: Record<string, never> } // the answer to the app's heartbeat ping (D21)
   // Someone's statuses changed: the app loads the list again (D41)
   | { type: "status"; data: { user_id: string; change: "new" | "gone" | "viewed" } }
+  // Someone published a new encryption key: fetch it and compare it here (D43)
+  | { type: "key"; data: { user_id: string } }
   // Calls (D42): every tab of the callee rings; the tab that answered; a signal
   // from the other browser; and the end
   | {
@@ -184,13 +202,14 @@ export type Message = {
   deleted: boolean
   reactions: Reactions
   stateSeq: number
+  unreadable: boolean // encrypted for a key this browser doesn't have (D43)
   // Only while my file is on its way
   progress?: number // 0 to 1
   localUrl?: string // the file from this device, shown until it's saved
 }
 
 // What a message that isn't saved yet starts with
-export const NOT_CHANGED = { edited: false, deleted: false, reactions: {}, stateSeq: 0 }
+export const NOT_CHANGED = { edited: false, deleted: false, reactions: {}, stateSeq: 0, unreadable: false }
 
 export function fromServer(message: ServerMessage): Message {
   return {
@@ -208,6 +227,7 @@ export function fromServer(message: ServerMessage): Message {
     deleted: message.deleted,
     reactions: message.reactions,
     stateSeq: message.state_seq,
+    unreadable: message.unreadable ?? false,
   }
 }
 
