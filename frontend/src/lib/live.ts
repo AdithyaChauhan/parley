@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react"
 import type { LiveEvent } from "@/features/chat/types"
 import { api } from "./api"
+import { openMessage } from "./e2ee"
 
 // The live line to the server: one WebSocket per open tab (D19). The server
 // pushes events down it; sending messages still goes over HTTP (D3).
@@ -9,6 +10,9 @@ import { api } from "./api"
 let socket: WebSocket | null = null
 // Everyone listening for pushed events (useLiveEvents)
 const listeners = new Set<(event: LiveEvent) => void>()
+// Pushed events are handed on one after another, each after the one before it:
+// opening an encrypted message takes a moment (D43), and nothing may overtake it
+let handing: Promise<void> = Promise.resolve()
 // The highest message number this tab has, per chat (D20). Kept so it can be
 // told again when the line opens: the chat list often loads before that.
 const delivered = new Map<string, number>()
@@ -213,8 +217,11 @@ export function useLiveConnection() {
           confirmed.read.clear()
           sendAllBookmarks()
         }
-        // hello goes to the listeners too: it's their cue to catch up (D21)
-        announce(event)
+        // hello goes to the listeners too: it's their cue to catch up (D21).
+        // A message's encrypted words are opened first, so nobody sees ciphertext (D43).
+        handing = handing
+          .then(async () => announce(event.type === "message.new" ? { ...event, data: await openMessage(event.data) } : event))
+          .catch(() => {})
       }
       // A bad ticket (4401), a server restart, or a network the browser knows is gone
       ws.onclose = lost

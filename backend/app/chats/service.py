@@ -10,6 +10,7 @@ from app.chats.models import Chat, ChatMember
 from app.chats.schemas import ChatOut, LastMessageOut
 from app.live import bus
 from app.messages.models import EVENT_KINDS, REAL_KINDS, Message
+from app.messages.schemas import Encrypted
 from app.presence import service as presence
 
 # How many letters of the last message the chat list shows.
@@ -263,6 +264,9 @@ def _last_message(message: Message | None, sender_name: str | None) -> LastMessa
         seq=message.seq,
         # A group note has no text: the app writes its words from data (D37).
         preview=message.body[:PREVIEW_LENGTH],
+        # The whole ciphertext: it can't be cut without breaking the lock (D43).
+        enc=Encrypted.of(message),
+        client_msg_id=message.client_msg_id,
         created_at=message.created_at,
         kind=message.kind,
         sender_id=message.sender_id,

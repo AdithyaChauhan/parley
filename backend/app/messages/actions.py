@@ -22,7 +22,8 @@ from sqlalchemy.orm import Session
 from app.chats.models import Chat, ChatMember
 from app.files.models import Upload
 from app.messages.models import REAL_KINDS, Message, Reaction
-from app.messages.service import take_seq
+from app.keys.service import check_text
+from app.messages.service import set_text, take_seq
 
 EDIT_WINDOW = timedelta(minutes=15)
 DELETE_WINDOW = timedelta(hours=1)
@@ -119,19 +120,23 @@ def remove_reaction(db: Session, chat_id: uuid.UUID, me_id: uuid.UUID, seq: int)
     return Change(target, event)
 
 
-def edit_message(db: Session, chat_id: uuid.UUID, me_id: uuid.UUID, seq: int, body: str) -> Change:
-    """My own text message, within 15 minutes (D39)."""
+def edit_message(db: Session, chat_id: uuid.UUID, me_id: uuid.UUID, seq: int, body: str | None, enc=None) -> Change:
+    """My own text message, within 15 minutes (D39). An encrypted chat's edit
+    comes encrypted again, with a fresh IV and the current keys (D43)."""
     target = _locked_target(db, chat_id, me_id, seq)
     if target.sender_id != me_id:
         raise _refuse("You can only edit your own messages")
     if target.kind != "text":
         raise _refuse("Only text messages can be edited", status.HTTP_400_BAD_REQUEST)
     _not_deleted(target)
-    if target.body == body:
+    # Only a plain edit can be "the same words": a new ciphertext always differs.
+    if enc is None and target.ciphertext is None and target.body == body:
         return Change(target)
     if _too_late(target, EDIT_WINDOW):
         raise _refuse("Messages can only be edited for 15 minutes")
-    target.body = body
+    # The same rules as a new text: under the chat's lock, so nothing slips past.
+    check_text(db, chat_id, me_id, enc)
+    set_text(target, body, enc)
     target.edited_at = datetime.now(UTC)
     event = _add_event(db, target, "edit", me_id)
     db.commit()
@@ -159,7 +164,8 @@ def delete_message(db: Session, chat_id: uuid.UUID, me_id: uuid.UUID, seq: int) 
         upload.erase_pending = True
         erase = (upload.id, upload.key)
 
-    target.body = ""
+    # The words go, plain or encrypted (D43).
+    set_text(target, "")
     target.data = None
     target.deleted_at = datetime.now(UTC)
     db.execute(delete(Reaction).where(Reaction.message_id == target.id))

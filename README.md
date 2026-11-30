@@ -22,6 +22,7 @@ A real-time chat web app, like WhatsApp Web, built to learn and show backend sys
 - Reactions, editing your text for 15 minutes, and deleting your messages for everyone for 1 hour. A deleted message's text and file are really erased, and every change is caught up by number like a message
 - Status: a text or a photo that disappears after 24 hours, seen by everyone you have a 1:1 chat with. You see who viewed yours, and a reply lands in your chat with a small copy of the status
 - Voice and video calls between 1:1 partners: every open tab rings, the first to answer takes it, and the chat keeps a note ("Missed voice call", "Video call, 4:12") with a call-back button. Calls that can't connect directly go through a locked-down relay (coturn), and the sound and picture stay encrypted end to end by WebRTC
+- End-to-end encryption for 1:1 texts: each login makes a key pair in the browser, the server stores only ciphertext, and both people can compare a 60-digit safety number. What it does and doesn't cover is [below](#what-end-to-end-encryption-covers-here)
 - Search across chats and inside a chat, with a jump to the message. It runs only in the browser, on the messages this device has loaded, the server never searches text, and the copy is wiped on log-out
 - "typing...", online and "last seen"
 - Offline sends wait in order and go out when the line is back, never twice. Missed messages are caught up by number
@@ -161,13 +162,32 @@ Details: [docs/kubernetes.md](docs/kubernetes.md).
 - **Save first, push second**: a lost push only delays a message, and catch-up by number fills the gap ([D9](DECISIONS.md#d9-message-rules)).
 - **Redis only for temporary facts**: when it's down, sending and history still work ([D22](DECISIONS.md#d22-redis-and-online-status), [D24](DECISIONS.md#d24-limits-and-when-redis-is-down)).
 - **At-least-once notifications**: the worker acks only when done, and a Redis note stops a double notification ([D25](DECISIONS.md#d25-notifications-rabbitmq)).
-- **The server never reads message text**: no text in notifications and no server-side search, ready for end-to-end encryption later ([D12](DECISIONS.md#d12-encryption-is-a-later-phase)).
+- **The server never reads message text**: no text in notifications and no server-side search, and 1:1 texts are end-to-end encrypted, so for those it couldn't if it tried ([D12](DECISIONS.md#d12-encryption-is-a-later-phase), [D43](DECISIONS.md#d43-end-to-end-encryption-for-11-text-t41)).
 - **Plain WebSockets, no Socket.IO**: reconnects, catch-up and "got it" replies are built by hand ([D4](DECISIONS.md#d4-plain-websockets-no-socketio)).
 - **Files on signed links, plain S3**: the size and type are part of the signature, so the store itself refuses anything else, and Garage was picked by measuring memory on a 2 GB server ([D38](DECISIONS.md#d38-files-and-voice-notes-t36)).
 - **Calls: signaling on the live line, media peer to peer**: Redis keeps who's in a call with a timer, so a second call gets "busy" and a call nobody answers becomes a missed call after 30 s, written exactly once even with two copies ([D42](DECISIONS.md#d42-voice-and-video-calls-t40)).
 - **AWS is optional**: the app has no AWS code, and everything AWS-only lives in `deploy/aws/` ([D29](DECISIONS.md#d29-aws-is-optional-never-required)).
 
 All 43 decisions, with the reasons: [DECISIONS.md](DECISIONS.md).
+
+## What end-to-end encryption covers here
+
+New text messages in 1:1 chats, and their edits, can be read only in the two people's browsers ([D43](DECISIONS.md#d43-end-to-end-encryption-for-11-text-t41)).
+
+**How it works**
+- Each login makes a new key pair in the browser (ECDH P-256, Web Crypto). The private key can't be read out, even by the app, and stays in that browser's IndexedDB. Logging out deletes it. Only the public key goes to the server, which gives it only to people you share a 1:1 chat with.
+- Both people's keys agree on one shared secret (ECDH). HKDF turns it, with the chat id, into the chat's AES-GCM key. Every message gets a fresh random IV, and the chat id, sender and message id are bound in, so a ciphertext can't be moved to another chat or passed off as someone else's.
+- The server stores only the ciphertext, the IV and which two public keys locked it, and checks only the size and that both keys are current. The database itself refuses a row with both text and ciphertext. Bubbles, the chat-list preview and search are decrypted in the browser.
+- The side panel shows a 60-digit safety number made from both public keys, the same on both screens. Compare it in person or on a call: if it matches, nobody swapped the keys in between.
+- The app remembers each partner's key fingerprint. When it changes, the app itself shows "Ben's security code changed", without taking the server's word for it.
+
+**What it doesn't cover**
+- **Everything else.** Groups, files, voice notes, statuses, reactions and call notes aren't end-to-end encrypted (the server doesn't read them, but it could). Messages from before this feature stay plain, and so does a chat with someone who hasn't used Parley since, which the chat says.
+- **More than one device.** One browser holds your key. A new login can't read older encrypted messages ("Not readable on this device"), the old browser is told to log in again, and messages sent while you were logged out are locked for a key that's gone.
+- **Forward secrecy.** The same two keys protect a chat until one of you logs in again. Someone who stole a private key could read that chat's messages up to then. (Signal changes keys with every message; Parley doesn't.)
+- **A dishonest server.** The app's code comes from Parley's server, so a server that wanted to could send code that leaks keys or words. This is the basic limit of end-to-end encryption in a web app. The safety number only helps against swapped keys, and only if you compare it.
+- **Who and when.** The server still sees who talks to whom, when, and roughly how long each message is.
+- **Your own device.** Search's copy on the device holds plain text ([D40](DECISIONS.md#d40-search-t38)). It's wiped on log-out.
 
 ## Run it yourself
 

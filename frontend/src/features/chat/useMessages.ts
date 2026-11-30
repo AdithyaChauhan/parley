@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { api } from "@/lib/api"
+import { openPage } from "@/lib/e2ee"
 import { keep } from "@/lib/localCopy"
 import { reportDelivered, useLiveEvents } from "@/lib/live"
 import { fromServer, isEvent, type Message, type MessagePage, type ServerMessage } from "./types"
@@ -136,7 +137,9 @@ export function useMessages(chatId: string, myId: string, unsent: Message[], lis
 
   // The newest 30: when the chat opens, or on a hello if it never loaded (D21).
   function loadNewest() {
+    // Every page's encrypted words are opened first (D43)
     api<MessagePage>(`/chats/${chatId}/messages`)
+      .then(openPage)
       .then((page) => {
         takePage(page)
         setHasMore(page.has_more)
@@ -158,7 +161,7 @@ export function useMessages(chatId: string, myId: string, unsent: Message[], lis
     try {
       let more = true
       while (more) {
-        const page = await api<MessagePage>(`/chats/${chatId}/messages?after=${after}&limit=100`)
+        const page = await openPage(await api<MessagePage>(`/chats/${chatId}/messages?after=${after}&limit=100`))
         takePage(page)
         more = page.has_more
         after = page.messages.at(-1)?.seq ?? after
@@ -226,7 +229,7 @@ export function useMessages(chatId: string, myId: string, unsent: Message[], lis
 
     loadingOlder.current = true
     try {
-      const page = await api<MessagePage>(`/chats/${chatId}/messages?before=${oldest.seq}`)
+      const page = await openPage(await api<MessagePage>(`/chats/${chatId}/messages?before=${oldest.seq}`))
       takePage(page)
       setHasMore(page.has_more)
     } catch {
@@ -244,7 +247,7 @@ export function useMessages(chatId: string, myId: string, unsent: Message[], lis
     loadingOlder.current = true
     try {
       while (oldest > seq) {
-        const page: MessagePage = await api(`/chats/${chatId}/messages?before=${oldest}&limit=100`)
+        const page = await openPage(await api<MessagePage>(`/chats/${chatId}/messages?before=${oldest}&limit=100`))
         takePage(page)
         setHasMore(page.has_more)
         if (page.messages.some((message) => message.seq === seq)) return true
